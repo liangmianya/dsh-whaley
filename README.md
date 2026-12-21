@@ -67,6 +67,8 @@
 3. 需要看进度或处理详情时点 **打开当前对话**。也可以在顶部悬浮条直接查看语音字幕、AI 回复摘要、处理状态或回答确认问题。
 4. 点 **停止聆听** 结束麦克风采集；整句服务会顺带提交当前尚未发送的一句。停止聆听不会取消 DSH 中已经运行的任务。
 
+遇到应用授权时，可以在鲸灵悬浮条或 DSH 对话中直接点 **允许** 或 **拒绝**。只有 DSH 支持保存该应用的授权决定时，才会显示 **记住对此应用的选择**。不勾选时，允许仅对本次会话生效。
+
 ### 设置项
 
 - **语音识别服务**：选择服务、修改整句服务的接口地址/模型名、保存该服务自己的 API Key。正在聆听时不能切换服务或修改服务配置。
@@ -119,6 +121,12 @@
 <summary><strong>悬浮条在录屏里看不到？</strong></summary>
 
 旧版本曾对悬浮窗设置 `WDA_EXCLUDEFROMCAPTURE`，会被 Windows 主动排除在截图和录屏之外。当前版本已移除；若仍看不到，请确认录屏工具没有启用「仅录制选定窗口」而把置顶窗口排除。
+</details>
+
+<details>
+<summary><strong>Windows Defender 把 VoicePilotOverlay.exe 隔离了？</strong></summary>
+
+`companion/VoicePilotOverlay.exe` 由同目录的 `VoicePilotOverlay.cs` 通过 `scripts/build-overlay.ps1` 在本机编译，没有签名，可能被 Defender 误报。可在「Windows 安全中心 → 病毒和威胁防护 → 保护历史记录」中恢复并添加排除，或直接用上面的脚本从源码重新编译验证。悬浮条不可用时，插件仍可在 DSH 对话里的卡片中操作。
 </details>
 
 ## 项目结构

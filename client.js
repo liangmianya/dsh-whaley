@@ -394,7 +394,7 @@ window.__ModuleLoader__.load({
         appStore.command('stop').catch(error => appStore.setLocalError(errorText(error))).finally(() => setBusy(''));
       }
       function clearFeed() { appStore.command('clear').catch(() => {}); }
-      const errorLine = localError || snap.lastError;
+      const errorLine = localError || snap.lastError || snap.overlayError;
       return h('div', { className: 'vp-root' },
         h('style', null, CSS),
         h('div', { className: 'vp-inner' },
@@ -647,7 +647,7 @@ window.__ModuleLoader__.load({
       const isLive = snap.active || snap.connecting;
       const elapsed = snap.active && snap.startedAt ? (Date.now() - snap.startedAt) / 1000 : snap.elapsedSec;
       const userItems = Array.isArray(snap.feed) ? snap.feed.filter(item => item.kind === 'user').slice(-4) : [];
-      const errorLine = localError || snap.lastError;
+      const errorLine = localError || snap.lastError || snap.overlayError;
       const stageLabel = snap.connecting ? appT('connectingTitle') : (snap.active ? (snap.statusLabel || appT('listeningTitle')) : appT('idleTitle'));
       async function start() {
         if (busy || !snap.keyConfigured) return;

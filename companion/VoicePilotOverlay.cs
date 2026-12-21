@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -24,6 +25,14 @@ namespace VoicePilotOverlay
         public string Description = "";
     }
 
+    internal sealed class ApprovalView
+    {
+        public string Title = "";
+        public string Icon = "";
+        public string AllowLabel = "";
+        public bool CanRemember;
+    }
+
     internal sealed class QuestionView
     {
         public string InteractionId = "";
@@ -38,6 +47,19 @@ namespace VoicePilotOverlay
         public bool AllowSkip = true;
         public string SubmitLabel = "提交";
         public List<QuestionOption> Options = new List<QuestionOption>();
+        public ApprovalView Approval;
+    }
+
+    internal sealed class ApprovalLayout
+    {
+        public Rectangle Card;
+        public Rectangle Icon;
+        public Rectangle Title;
+        public Rectangle Prompt;
+        public Rectangle Detail;
+        public Rectangle Remember;
+        public Rectangle Deny;
+        public Rectangle Allow;
     }
 
     internal sealed class QuestionLayout
@@ -72,13 +94,22 @@ namespace VoicePilotOverlay
         private const int BarHeight = 90;
         private const int NormalWidth = 724;
         private const int QuestionWidth = 820;
+        private const int ApprovalWidth = 540;
         private const int CardRadius = 27;
+        private static readonly Color ApprovalSurface = Color.FromArgb(251, 253, 255);
+        private static readonly Color ApprovalAccent = Color.FromArgb(47, 111, 237);
+        private static readonly Color ApprovalBorder = Color.FromArgb(211, 225, 246);
+        private const TextFormatFlags ApprovalTextFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
 
         private readonly string configPath;
         private readonly object gate = new object();
         private readonly JavaScriptSerializer serializer = new JavaScriptSerializer();
         private readonly System.Windows.Forms.Timer animTimer;
         private readonly TextBox answerBox;
+        private readonly Button approveButton;
+        private readonly Button denyButton;
+        private readonly CheckBox rememberBox;
+        private readonly float approvalScale;
         private Thread pollThread;
         private volatile bool stopping;
         private string baseUrl = "";
@@ -98,6 +129,8 @@ namespace VoicePilotOverlay
         private QuestionView uiQuestion;
         private string uiQuestionKey = "";
         private QuestionLayout layout;
+        private ApprovalLayout approvalLayout;
+        private Image approvalIcon;
         private readonly HashSet<string> selectedLabels = new HashSet<string>();
         private bool submitting;
         private bool uiCanInterrupt;
@@ -161,6 +194,18 @@ namespace VoicePilotOverlay
             };
             Controls.Add(answerBox);
 
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero)) approvalScale = screen.DpiX / 96f;
+            rememberBox = new CheckBox {
+                Text = "记住对此应用的选择", Font = optionDescFont, ForeColor = Color.FromArgb(76, 95, 123),
+                BackColor = ApprovalSurface, Visible = false, Cursor = Cursors.Hand,
+                TabIndex = 1, UseVisualStyleBackColor = false
+            };
+            denyButton = CreateApprovalButton("拒绝", false, 2);
+            approveButton = CreateApprovalButton("允许", true, 3);
+            denyButton.Click += delegate { TryApproval("reject"); };
+            approveButton.Click += delegate { TryApproval("approve"); };
+            Controls.AddRange(new Control[] { rememberBox, denyButton, approveButton });
+
             animTimer = new System.Windows.Forms.Timer();
             animTimer.Interval = 90;
             animTimer.Tick += delegate { if (Visible) Invalidate(); };
@@ -191,6 +236,10 @@ namespace VoicePilotOverlay
             {
                 animTimer.Dispose();
                 answerBox.Dispose();
+                rememberBox.Dispose();
+                approveButton.Dispose();
+                denyButton.Dispose();
+                if (approvalIcon != null) approvalIcon.Dispose();
                 textFont.Dispose();
                 statusFont.Dispose();
                 questionFont.Dispose();
@@ -202,6 +251,30 @@ namespace VoicePilotOverlay
                 aiFont.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        private Button CreateApprovalButton(string label, bool primary, int tabIndex)
+        {
+            Button button = new Button {
+                Text = label, Font = buttonFont, FlatStyle = FlatStyle.Flat, Visible = false,
+                UseVisualStyleBackColor = false, Cursor = Cursors.Hand, TabIndex = tabIndex,
+                BackColor = primary ? ApprovalAccent : Color.White,
+                ForeColor = primary ? Color.White : Color.FromArgb(49, 65, 91)
+            };
+            button.FlatAppearance.BorderSize = primary ? 0 : 1;
+            button.FlatAppearance.BorderColor = ApprovalBorder;
+            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(38, 98, 221) : Color.FromArgb(241, 247, 255);
+            button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(31, 85, 198) : Color.FromArgb(231, 241, 255);
+            button.SizeChanged += delegate {
+                if (button.Width < 2 || button.Height < 2) return;
+                using (GraphicsPath path = RoundedRect(new Rectangle(Point.Empty, button.Size), ApprovalPixels(8)))
+                {
+                    Region previous = button.Region;
+                    button.Region = new Region(path);
+                    if (previous != null) previous.Dispose();
+                }
+            };
+            return button;
         }
 
         private void PollLoop()
@@ -280,10 +353,26 @@ namespace VoicePilotOverlay
             if (q.TryGetValue("allowSkip", out allowSkip) && allowSkip != null) view.AllowSkip = Convert.ToBoolean(allowSkip);
             string submitLabel = Str(q, "submitLabel");
             if (submitLabel.Length > 0) view.SubmitLabel = submitLabel;
-            object optionsRaw;
-            if (q.TryGetValue("options", out optionsRaw) && optionsRaw is object[])
+            object approvalRaw, canRemember;
+            if (q.TryGetValue("approval", out approvalRaw) && approvalRaw is Dictionary<string, object>)
             {
-                foreach (object item in (object[])optionsRaw)
+                Dictionary<string, object> approval = (Dictionary<string, object>)approvalRaw;
+                view.Approval = new ApprovalView {
+                    Title = Str(approval, "title"), Icon = Str(approval, "icon"),
+                    AllowLabel = Str(approval, "allowLabel"),
+                    CanRemember = approval.TryGetValue("canRemember", out canRemember) && true.Equals(canRemember)
+                };
+                view.AllowCustom = false;
+                view.AllowSkip = false;
+                return view;
+            }
+            object optionsRaw;
+            // Deserialize<T> materializes nested arrays as ArrayList, while
+            // DeserializeObject can return object[]. Both implement IList.
+            IList options = q.TryGetValue("options", out optionsRaw) ? optionsRaw as IList : null;
+            if (options != null)
+            {
+                foreach (object item in options)
                 {
                     Dictionary<string, object> od = item as Dictionary<string, object>;
                     if (od == null) continue;
@@ -354,14 +443,22 @@ namespace VoicePilotOverlay
                 selectedLabels.Clear();
                 submitting = false;
                 answerBox.Text = "";
+                rememberBox.Checked = false;
+                if (approvalIcon != null) approvalIcon.Dispose();
+                approvalIcon = nextQuestion != null && nextQuestion.Approval != null
+                    ? LoadApprovalIcon(nextQuestion.Approval.Icon) : null;
             }
             else
             {
                 uiQuestion = nextQuestion;
             }
 
-            int targetWidth = uiQuestion == null ? NormalWidth : QuestionWidth;
-            if (uiQuestion != null)
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            bool hasApproval = uiQuestion != null && uiQuestion.Approval != null;
+            int targetWidth = hasApproval ? Math.Min(ApprovalPixels(ApprovalWidth), area.Width - 16)
+                : (uiQuestion == null ? NormalWidth : QuestionWidth);
+            approvalLayout = hasApproval ? ComputeApprovalLayout(targetWidth, uiQuestion) : null;
+            if (uiQuestion != null && !hasApproval)
             {
                 layout = ComputeQuestionLayout(targetWidth, uiQuestion);
                 aiLayout = null;
@@ -369,9 +466,10 @@ namespace VoicePilotOverlay
             else
             {
                 layout = null;
-                aiLayout = uiAiText.Length > 0 ? ComputeAiLayout(targetWidth, uiAiText) : null;
+                aiLayout = !hasApproval && uiAiText.Length > 0 ? ComputeAiLayout(targetWidth, uiAiText) : null;
             }
             int targetHeight = TopGap + BarHeight + (layout == null ? 0 : layout.PanelHeight) + (aiLayout == null ? 0 : aiLayout.ExtraHeight);
+            if (hasApproval) targetHeight = approvalLayout.Card.Bottom + ApprovalPixels(12);
             bool sizeChanged = Width != targetWidth || Height != targetHeight;
             if (sizeChanged)
             {
@@ -379,26 +477,12 @@ namespace VoicePilotOverlay
                 Height = targetHeight;
             }
             UpdateWindowRegion(false);
-            if (uiQuestion != null && layout != null)
-            {
-                if (uiQuestion.AllowCustom)
-                {
-                    answerBox.Bounds = layout.InputBoxRect;
-                    answerBox.Visible = true;
-                }
-                else
-                {
-                    answerBox.Visible = false;
-                }
-            }
-            else
-            {
-                answerBox.Visible = false;
-            }
+            if (layout != null && uiQuestion.AllowCustom) answerBox.Bounds = layout.InputBoxRect;
+            answerBox.Visible = layout != null && uiQuestion.AllowCustom;
+            UpdateApprovalControls();
 
             if (show)
             {
-                Rectangle area = Screen.PrimaryScreen.WorkingArea;
                 int y = area.Top + (uiQuestion != null ? 8 : 14);
                 int x = area.Left + (area.Width - Width) / 2;
                 if (Location.X != x || Location.Y != y) Location = new Point(x, y);
@@ -411,6 +495,90 @@ namespace VoicePilotOverlay
                 answerBox.Visible = false;
             }
             Invalidate();
+        }
+
+        private static Image LoadApprovalIcon(string data)
+        {
+            int comma = data.IndexOf(',');
+            if (comma < 0 || data.Length > 300000 || !data.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)) return null;
+            try
+            {
+                using (MemoryStream stream = new MemoryStream(Convert.FromBase64String(data.Substring(comma + 1))))
+                using (Image source = Image.FromStream(stream))
+                {
+                    if (source.Width > 512 || source.Height > 512) return null;
+                    return new Bitmap(source);
+                }
+            }
+            catch (ArgumentException) { return null; }
+            catch (FormatException) { return null; }
+        }
+
+        private int ApprovalPixels(int size)
+        {
+            return (int)Math.Round(size * approvalScale);
+        }
+
+        private ApprovalLayout ComputeApprovalLayout(int width, QuestionView q)
+        {
+            ApprovalLayout result = new ApprovalLayout();
+            int inset = ApprovalPixels(12), padding = ApprovalPixels(14), gap = ApprovalPixels(8);
+            int iconSize = ApprovalPixels(36);
+            int top = TopGap + BarHeight + ApprovalPixels(2);
+            int left = inset + padding, right = width - left;
+            int y = top + padding;
+            int textX = left + iconSize + ApprovalPixels(12), textWidth = right - textX;
+            int titleHeight = TextRenderer.MeasureText("国Ag", optionFont, Size.Empty, ApprovalTextFlags).Height;
+            result.Icon = new Rectangle(left, y, iconSize, iconSize);
+            result.Title = new Rectangle(textX, y, textWidth, titleHeight);
+            y += titleHeight + ApprovalPixels(3);
+            int lineHeight = TextRenderer.MeasureText("国Ag", optionDescFont, Size.Empty, ApprovalTextFlags).Height;
+            if (q.Question.Length > 0)
+            {
+                int height = Math.Min(lineHeight * 3, Math.Max(lineHeight, MeasureWrapped(q.Question, optionDescFont, textWidth).Height));
+                result.Prompt = new Rectangle(textX, y, textWidth, height);
+                y += height;
+            }
+            if (q.Detail.Length > 0)
+            {
+                y += ApprovalPixels(3);
+                int height = Math.Min(lineHeight * 3, Math.Max(lineHeight, MeasureWrapped(q.Detail, optionDescFont, textWidth).Height));
+                result.Detail = new Rectangle(textX, y, textWidth, height);
+                y += height;
+            }
+            y = Math.Max(y, result.Icon.Bottom) + ApprovalPixels(12);
+            int buttonHeight = ApprovalPixels(34);
+            int allowWidth = Math.Max(ApprovalPixels(82), TextRenderer.MeasureText(q.Approval.AllowLabel, buttonFont).Width + ApprovalPixels(22));
+            int denyWidth = ApprovalPixels(70);
+            if (q.Approval.CanRemember)
+            {
+                int rememberWidth = rememberBox.GetPreferredSize(Size.Empty).Width;
+                if (left + rememberWidth + gap > right - allowWidth - gap - denyWidth)
+                {
+                    result.Remember = new Rectangle(left, y, right - left, buttonHeight);
+                    y += buttonHeight;
+                }
+                else result.Remember = new Rectangle(left, y, rememberWidth, buttonHeight);
+            }
+            result.Allow = new Rectangle(right - allowWidth, y, allowWidth, buttonHeight);
+            result.Deny = new Rectangle(result.Allow.Left - gap - denyWidth, y, denyWidth, buttonHeight);
+            result.Card = new Rectangle(inset, top, width - inset * 2, y + buttonHeight + padding - top);
+            return result;
+        }
+
+        private void UpdateApprovalControls()
+        {
+            bool show = approvalLayout != null;
+            if (show)
+            {
+                approveButton.Text = uiQuestion.Approval.AllowLabel;
+                approveButton.Bounds = approvalLayout.Allow;
+                denyButton.Bounds = approvalLayout.Deny;
+                if (uiQuestion.Approval.CanRemember) rememberBox.Bounds = approvalLayout.Remember;
+            }
+            approveButton.Visible = denyButton.Visible = show;
+            rememberBox.Visible = show && uiQuestion.Approval.CanRemember;
+            approveButton.Enabled = denyButton.Enabled = rememberBox.Enabled = !submitting;
         }
 
         private static string CleanBubbleText(string value)
@@ -454,54 +622,64 @@ namespace VoicePilotOverlay
         private QuestionLayout ComputeQuestionLayout(int width, QuestionView q)
         {
             QuestionLayout result = new QuestionLayout();
-            int side = 22;
+            int side = ApprovalPixels(22);
             int inner = width - side * 2;
-            int y = TopGap + BarHeight + 16;
-            result.HeaderRect = new Rectangle(side, y, inner - 82, 20);
-            result.CounterRect = new Rectangle(width - side - 64, y, 64, 20);
-            y += 28;
+            int y = TopGap + BarHeight + ApprovalPixels(16);
+            int headerHeight = TextRenderer.MeasureText("国Ag", headerFont, Size.Empty, ApprovalTextFlags).Height;
+            result.HeaderRect = new Rectangle(side, y, inner - ApprovalPixels(82), headerHeight);
+            result.CounterRect = new Rectangle(width - side - ApprovalPixels(64), y, ApprovalPixels(64), headerHeight);
+            y += headerHeight + ApprovalPixels(8);
 
-            int qHeight = Math.Min(230, Math.Max(22, MeasureWrapped(q.Question, questionFont, inner).Height));
+            int qHeight = Math.Min(ApprovalPixels(230), Math.Max(ApprovalPixels(22), MeasureWrapped(q.Question, questionFont, inner).Height));
             result.QuestionRect = new Rectangle(side, y, inner, qHeight);
-            y += qHeight + 6;
+            y += qHeight + ApprovalPixels(8);
 
             if (!string.IsNullOrWhiteSpace(q.Detail))
             {
                 result.HasDetail = true;
-                int detailHeight = Math.Min(96, Math.Max(18, MeasureWrapped(q.Detail, optionDescFont, inner).Height));
+                int detailHeight = Math.Min(ApprovalPixels(96), Math.Max(ApprovalPixels(18), MeasureWrapped(q.Detail, optionDescFont, inner).Height));
                 result.DetailRect = new Rectangle(side, y, inner, detailHeight);
-                y += detailHeight + 8;
+                y += detailHeight + ApprovalPixels(8);
             }
 
+            int optionLabelHeight = TextRenderer.MeasureText("国Ag", optionFont, Size.Empty, ApprovalTextFlags).Height;
+            int optionPad = ApprovalPixels(10);
             foreach (QuestionOption option in q.Options)
             {
                 int descHeight = 0;
                 if (!string.IsNullOrWhiteSpace(option.Description))
-                    descHeight = Math.Min(52, MeasureWrapped(option.Description, optionDescFont, inner - 58).Height);
-                int optionHeight = 10 + 22 + (descHeight > 0 ? descHeight + 2 : 0) + 10;
+                    descHeight = Math.Min(ApprovalPixels(52), MeasureWrapped(option.Description, optionDescFont, inner - ApprovalPixels(58)).Height);
+                int optionHeight = optionPad + optionLabelHeight + (descHeight > 0 ? ApprovalPixels(4) + descHeight : 0) + optionPad;
                 Rectangle rect = new Rectangle(side, y, inner, optionHeight);
                 result.OptionRects.Add(rect);
-                y += optionHeight + 7;
+                y += optionHeight + ApprovalPixels(8);
             }
 
-            y += 3;
+            y += ApprovalPixels(4);
             if (q.AllowCustom)
             {
                 result.HasInput = true;
-                result.InputLabelRect = new Rectangle(side, y, inner, 18);
-                y += 22;
-                result.InputOuterRect = new Rectangle(side, y, inner, 34);
-                result.InputBoxRect = new Rectangle(side + 10, y + 6, inner - 20, 22);
-                y += 34 + 14;
+                int inputLabelHeight = TextRenderer.MeasureText("国Ag", hintFont, Size.Empty, ApprovalTextFlags).Height;
+                result.InputLabelRect = new Rectangle(side, y, inner, inputLabelHeight);
+                y += inputLabelHeight + ApprovalPixels(6);
+                int boxPad = ApprovalPixels(6);
+                int boxHeight = TextRenderer.MeasureText("国Ag", answerBox.Font, Size.Empty, ApprovalTextFlags).Height;
+                int outerHeight = boxHeight + boxPad * 2;
+                result.InputOuterRect = new Rectangle(side, y, inner, outerHeight);
+                result.InputBoxRect = new Rectangle(side + ApprovalPixels(10), y + boxPad, inner - ApprovalPixels(20), boxHeight);
+                y += outerHeight + ApprovalPixels(14);
             }
 
-            result.SubmitRect = new Rectangle(width - side - 84, y, 84, 32);
+            int buttonHeight = ApprovalPixels(32);
+            int submitWidth = ApprovalPixels(84);
+            int skipWidth = ApprovalPixels(64);
+            result.SubmitRect = new Rectangle(width - side - submitWidth, y, submitWidth, buttonHeight);
             if (q.AllowSkip)
             {
                 result.HasSkip = true;
-                result.SkipRect = new Rectangle(result.SubmitRect.X - 8 - 64, y, 64, 32);
+                result.SkipRect = new Rectangle(result.SubmitRect.X - ApprovalPixels(8) - skipWidth, y, skipWidth, buttonHeight);
             }
-            y += 32 + 20;
+            y += buttonHeight + ApprovalPixels(20);
             result.PanelHeight = y - (TopGap + BarHeight);
             return result;
         }
@@ -526,7 +704,7 @@ namespace VoicePilotOverlay
 
         private bool CanSubmit()
         {
-            if (uiQuestion == null || submitting) return false;
+            if (uiQuestion == null || uiQuestion.Approval != null || submitting) return false;
             return selectedLabels.Count > 0 || (uiQuestion.AllowCustom && answerBox.Text.Trim().Length > 0);
         }
 
@@ -563,6 +741,21 @@ namespace VoicePilotOverlay
             Invalidate();
         }
 
+        private void TryApproval(string decision)
+        {
+            if (uiQuestion == null || uiQuestion.Approval == null || submitting) return;
+            bool remember = uiQuestion.Approval.CanRemember && rememberBox.Checked;
+            submitting = true;
+            UpdateApprovalControls();
+            PostAction(new Dictionary<string, object> {
+                { "action", "answer" },
+                { "interactionId", uiQuestion.InteractionId },
+                { "questionId", uiQuestion.QuestionId },
+                { "decision", decision },
+                { "remember", remember }
+            });
+        }
+
         private void TryInterrupt()
         {
             if (!uiCanInterrupt) return;
@@ -594,6 +787,7 @@ namespace VoicePilotOverlay
             string url, tok;
             lock (gate) { url = baseUrl; tok = token; }
             string body = serializer.Serialize(payload);
+            string submittedQuestionKey = uiQuestionKey;
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 bool succeeded = false;
@@ -623,7 +817,12 @@ namespace VoicePilotOverlay
                     {
                         if (string.Equals(Convert.ToString(payload["action"]), "answer"))
                         {
-                            if (!succeeded) { submitting = false; Invalidate(); }
+                            if (!succeeded && uiQuestionKey == submittedQuestionKey)
+                            {
+                                submitting = false;
+                                UpdateApprovalControls();
+                                Invalidate();
+                            }
                         }
                         else if (!succeeded)
                         {
@@ -739,14 +938,61 @@ namespace VoicePilotOverlay
                 }
             }
             if (!partialActive) DrawTurnStatus(g, status, Width - 46, y0 + 47, uiCanInterrupt, hoverInterrupt);
-            if (uiQuestion != null && layout != null) DrawQuestion(g, uiQuestion, layout);
+            if (approvalLayout != null) DrawApproval(g, uiQuestion, approvalLayout);
+            else if (uiQuestion != null && layout != null) DrawQuestion(g, uiQuestion, layout);
             else if (aiLayout != null) DrawAiBubble(g, aiLayout);
+        }
+
+        private void DrawApproval(Graphics g, QuestionView q, ApprovalLayout l)
+        {
+            using (GraphicsPath path = RoundedRect(l.Card, ApprovalPixels(15)))
+            using (SolidBrush fill = new SolidBrush(ApprovalSurface))
+            using (Pen border = new Pen(ApprovalBorder))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+            using (GraphicsPath path = RoundedRect(l.Icon, ApprovalPixels(10)))
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(228, 240, 255)))
+            {
+                g.FillPath(fill, path);
+                if (approvalIcon != null)
+                {
+                    GraphicsState state = g.Save();
+                    try
+                    {
+                        g.SetClip(path, CombineMode.Intersect);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(approvalIcon, l.Icon);
+                    }
+                    finally { g.Restore(state); }
+                }
+                else
+                {
+                    int cx = l.Icon.X + l.Icon.Width / 2, cy = l.Icon.Y + l.Icon.Height / 2;
+                    int dx = ApprovalPixels(8), dy = ApprovalPixels(9);
+                    using (Pen pen = new Pen(ApprovalAccent, ApprovalPixels(2)))
+                    {
+                        pen.LineJoin = LineJoin.Round;
+                        g.DrawPolygon(pen, new Point[] {
+                            new Point(cx, cy - dy), new Point(cx + dx, cy - dy / 2), new Point(cx + dx, cy + 1),
+                            new Point(cx + dx / 2, cy + dy / 2), new Point(cx, cy + dy),
+                            new Point(cx - dx / 2, cy + dy / 2), new Point(cx - dx, cy + 1), new Point(cx - dx, cy - dy / 2)
+                        });
+                    }
+                }
+            }
+            TextRenderer.DrawText(g, q.Approval.Title, optionFont, l.Title, Color.FromArgb(25, 37, 57),
+                ApprovalTextFlags | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            TextFormatFlags wrapped = ApprovalTextFlags | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis;
+            if (!l.Prompt.IsEmpty) TextRenderer.DrawText(g, q.Question, optionDescFont, l.Prompt, Color.FromArgb(66, 85, 113), wrapped);
+            if (!l.Detail.IsEmpty) TextRenderer.DrawText(g, q.Detail, optionDescFont, l.Detail, Color.FromArgb(98, 115, 141), wrapped);
         }
 
         private void DrawQuestion(Graphics g, QuestionView q, QuestionLayout l)
         {
             using (Pen divider = new Pen(Color.FromArgb(222, 233, 248), 1f))
-                g.DrawLine(divider, 22, TopGap + BarHeight, Width - 22, TopGap + BarHeight);
+                g.DrawLine(divider, ApprovalPixels(22), TopGap + BarHeight, Width - ApprovalPixels(22), TopGap + BarHeight);
 
             string header = q.Header.Length > 0 ? q.Header : "DSH 需要你的确认";
             TextRenderer.DrawText(g, header, headerFont, l.HeaderRect, Color.FromArgb(105, 121, 145),
@@ -773,7 +1019,7 @@ namespace VoicePilotOverlay
                 string inputLabel = q.Options.Count > 0 ? "其他回答（可选）" : "输入你的回答";
                 TextRenderer.DrawText(g, inputLabel, hintFont, l.InputLabelRect, Color.FromArgb(113, 127, 148),
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                using (GraphicsPath inputPath = RoundedRect(l.InputOuterRect, 10))
+                using (GraphicsPath inputPath = RoundedRect(l.InputOuterRect, ApprovalPixels(10)))
                 using (SolidBrush inputFill = new SolidBrush(Color.FromArgb(245, 249, 255)))
                 using (Pen inputBorder = new Pen(Color.FromArgb(207, 223, 244), 1f))
                 {
@@ -783,7 +1029,7 @@ namespace VoicePilotOverlay
             }
 
             bool enabled = CanSubmit();
-            using (GraphicsPath buttonPath = RoundedRect(l.SubmitRect, 10))
+            using (GraphicsPath buttonPath = RoundedRect(l.SubmitRect, ApprovalPixels(10)))
             using (SolidBrush buttonFill = new SolidBrush(enabled ? Color.FromArgb(47, 111, 237) : Color.FromArgb(183, 196, 216)))
             {
                 g.FillPath(buttonFill, buttonPath);
@@ -792,7 +1038,7 @@ namespace VoicePilotOverlay
             }
             if (q.AllowSkip)
             {
-                using (GraphicsPath buttonPath = RoundedRect(l.SkipRect, 10))
+                using (GraphicsPath buttonPath = RoundedRect(l.SkipRect, ApprovalPixels(10)))
                 using (SolidBrush buttonFill = new SolidBrush(Color.FromArgb(249, 251, 255)))
                 using (Pen buttonBorder = new Pen(Color.FromArgb(207, 223, 244), 1f))
                 {
@@ -806,26 +1052,31 @@ namespace VoicePilotOverlay
 
         private void DrawOption(Graphics g, QuestionOption option, Rectangle rect, bool isSelected)
         {
-            using (GraphicsPath path = RoundedRect(rect, 12))
+            using (GraphicsPath path = RoundedRect(rect, ApprovalPixels(12)))
             using (SolidBrush fill = new SolidBrush(isSelected ? Color.FromArgb(232, 243, 255) : Color.FromArgb(247, 250, 255)))
             using (Pen border = new Pen(isSelected ? Color.FromArgb(82, 143, 239) : Color.FromArgb(215, 227, 244), 1f))
             {
                 g.FillPath(fill, path);
                 g.DrawPath(border, path);
             }
-            Rectangle marker = new Rectangle(rect.X + 15, rect.Y + 11, 18, 18);
+            int pad = ApprovalPixels(10);
+            int labelHeight = TextRenderer.MeasureText("国Ag", optionFont, Size.Empty, ApprovalTextFlags).Height;
+            int labelTop = rect.Y + pad;
+            int markerSize = ApprovalPixels(18);
+            Rectangle marker = new Rectangle(rect.X + ApprovalPixels(15), labelTop + (labelHeight - markerSize) / 2, markerSize, markerSize);
             if (isSelected)
             {
                 using (SolidBrush fill = new SolidBrush(Color.FromArgb(47, 111, 237)))
                     g.FillEllipse(fill, marker);
-                using (Pen check = new Pen(Color.White, 2.0f))
+                using (Pen check = new Pen(Color.White, 2.0f * approvalScale))
                 {
                     check.StartCap = LineCap.Round;
                     check.EndCap = LineCap.Round;
                     float mx = marker.X + marker.Width / 2f;
                     float my = marker.Y + marker.Height / 2f;
                     g.DrawLines(check, new PointF[] {
-                        new PointF(mx - 4f, my), new PointF(mx - 1f, my + 3f), new PointF(mx + 4f, my - 3.5f)
+                        new PointF(mx - 4f * approvalScale, my), new PointF(mx - 1f * approvalScale, my + 3f * approvalScale),
+                        new PointF(mx + 4f * approvalScale, my - 3.5f * approvalScale)
                     });
                 }
             }
@@ -833,19 +1084,19 @@ namespace VoicePilotOverlay
             {
                 using (SolidBrush fill = new SolidBrush(Color.White))
                     g.FillEllipse(fill, marker);
-                using (Pen border = new Pen(Color.FromArgb(172, 191, 217), 1.3f))
+                using (Pen border = new Pen(Color.FromArgb(172, 191, 217), 1.3f * approvalScale))
                     g.DrawEllipse(border, marker);
             }
 
-            int textX = rect.X + 43;
-            int textWidth = rect.Width - 57;
-            Rectangle labelRect = new Rectangle(textX, rect.Y + 7, textWidth, 24);
+            int textX = rect.X + ApprovalPixels(43);
+            int textWidth = rect.Width - ApprovalPixels(57);
+            Rectangle labelRect = new Rectangle(textX, labelTop, textWidth, labelHeight);
             TextRenderer.DrawText(g, option.Label, optionFont, labelRect, Color.FromArgb(25, 37, 57),
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             if (!string.IsNullOrWhiteSpace(option.Description))
             {
-                int descY = rect.Y + 30;
-                Rectangle descRect = new Rectangle(textX, descY, textWidth, rect.Bottom - descY - 4);
+                int descY = labelRect.Bottom + ApprovalPixels(4);
+                Rectangle descRect = new Rectangle(textX, descY, textWidth, rect.Bottom - descY - pad);
                 TextRenderer.DrawText(g, option.Description, optionDescFont, descRect, Color.FromArgb(112, 128, 150),
                     TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }

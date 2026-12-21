@@ -1,8 +1,18 @@
 {
   "name": "dsh-whaley",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
+  "license": "MIT",
+  "author": "liangmianya",
   "description": "Whaley (鲸灵) — say it, and DSH does it. Voice-powered computer use with your choice of speech recognition service.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/liangmianya/dsh-whaley.git"
+  },
+  "homepage": "https://github.com/liangmianya/dsh-whaley",
+  "bugs": {
+    "url": "https://github.com/liangmianya/dsh-whaley/issues"
+  },
   "type": "module",
   "engines": {
     "dsh": "^0.3.0-rc.1"
