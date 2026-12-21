@@ -1,7 +1,6 @@
 {
   "name": "dsh-whaley",
   "version": "0.6.0",
-  "private": true,
   "license": "MIT",
   "author": "liangmianya",
   "description": "Whaley (鲸灵) — say it, and DSH does it. Voice-powered computer use with your choice of speech recognition service.",
