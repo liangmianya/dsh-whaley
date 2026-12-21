@@ -19,7 +19,6 @@ window.__ModuleLoader__.load({
         asrHeading: '语音识别服务', asrServiceLabel: '当前服务', asrRecommended: '推荐',
         asrEndpoint: '接口地址（Base URL 或完整接口地址）', asrModel: '模型名称', asrSaveConfig: '保存服务配置', asrConfigSaved: '服务配置已保存。',
         asrCannotChange: '正在聆听，停止后才能切换或修改语音识别服务。',
-        asrKeyOptionalLabel: '可免 API Key', asrKeyOptionalPlaceholder: 'API Key（本地 / 免鉴权服务可留空）',
         reconnecting: '控制面板重连中…', startRequiresKey: '请先保存 API Key。', close: '收起',
         back: '返回', configureKey: '配置 API Key',
         promptHeading: '会话提示词', promptHelp: '仅用于语音新建的 DSH 会话，作为会话级系统上下文，不出现在对话消息里。', savePrompt: '保存提示词', resetPrompt: '恢复默认', promptSaved: '已保存',
@@ -35,7 +34,6 @@ window.__ModuleLoader__.load({
         asrHeading: 'Speech recognition service', asrServiceLabel: 'Service', asrRecommended: 'Recommended',
         asrEndpoint: 'Endpoint (base URL or full transcription URL)', asrModel: 'Model', asrSaveConfig: 'Save service settings', asrConfigSaved: 'Service settings saved.',
         asrCannotChange: 'Stop listening before switching or editing speech recognition settings.',
-        asrKeyOptionalLabel: 'API key optional', asrKeyOptionalPlaceholder: 'API key (optional for local / unauthenticated services)',
         reconnecting: 'Cockpit reconnecting…', startRequiresKey: 'Save an API key first.', close: 'Close',
         back: 'Back', configureKey: 'Set up API key',
         promptHeading: 'Session prompt', promptHelp: 'Used only for DSH sessions created by Whaley as session-level system context; it never appears in the chat messages.', savePrompt: 'Save prompt', resetPrompt: 'Reset to default', promptSaved: 'Saved',
@@ -442,7 +440,6 @@ window.__ModuleLoader__.load({
       const providers = Array.isArray(snap.asrProviders) ? snap.asrProviders : [];
       const providerId = provider?.id || '';
       const hasKey = snap.keyPresent === true;
-      const optional = snap.keyRequired === false;
       const [editing, setEditing] = useState(!hasKey);
       const [key, setKey] = useState('');
       const [message, setMessage] = useState('');
@@ -505,9 +502,7 @@ window.__ModuleLoader__.load({
           configMessage ? h('span', { className: configError ? 'vp-error' : 'vp-help', role: 'status' }, configMessage) : null) : null,
         h('div', { className: 'vp-asr-divider' }),
         locked ? h('p', { className: 'vp-help' }, appT('asrCannotChange')) : null,
-        h('div', { className: 'vp-row vp-between' },
-          h('h2', null, appT('keyHeading')),
-          optional && !hasKey ? h('span', { className: 'vp-asr-tag' }, appT('asrKeyOptionalLabel')) : null),
+        h('h2', null, appT('keyHeading')),
         h('p', { className: 'vp-help' }, keyHelp),
         hasKey && !editing
           ? h('div', { className: 'vp-row vp-between' },
@@ -516,7 +511,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'vp-text-btn', disabled: locked, onClick: () => setEditing(true) }, appT('replaceKey')),
                 h('button', { type: 'button', className: 'vp-text-btn', onClick: removeKey, disabled: Boolean(busy) || locked }, appT('removeKey'))))
           : h('div', { className: 'vp-row vp-key-row' },
-              h('input', { className: 'vp-input', type: 'password', autoComplete: 'off', autoFocus: true, value: key, disabled: Boolean(busy) || locked, placeholder: optional ? appT('asrKeyOptionalPlaceholder') : appT('keyPlaceholder'), onChange: event => setKey(event.target.value), onKeyDown: event => { if (event.key === 'Enter') saveKey(); } }),
+              h('input', { className: 'vp-input', type: 'password', autoComplete: 'off', autoFocus: true, value: key, disabled: Boolean(busy) || locked, placeholder: appT('keyPlaceholder'), onChange: event => setKey(event.target.value), onKeyDown: event => { if (event.key === 'Enter') saveKey(); } }),
               h('button', { type: 'button', className: 'vp-btn vp-btn-primary', disabled: Boolean(busy) || locked || !key.trim(), onClick: saveKey }, busy === 'key' ? '…' : appT('saveKey')),
               hasKey ? h('button', { type: 'button', className: 'vp-btn vp-btn-quiet', disabled: Boolean(busy) || locked, onClick: () => setEditing(false) }, appT('cancel')) : null),
         message ? h('div', { className: 'vp-error' }, message) : null);

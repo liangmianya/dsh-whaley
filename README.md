@@ -13,7 +13,7 @@
 
 - **动口不动手**：对着麦克风说话，识别完成的文本会自动作为用户消息进入一个新的 DSH 对话。
 - **复用 DSH 的执行能力**：开应用、点界面、输文字、处理授权和确认问题，全部交给对话里已有的 Computer Use Agent，不维护第二套操作循环。
-- **多种语音识别服务可选**：保留火山引擎实时识别，同时支持 DeepSeek、Groq、硅基流动、OpenAI 和任意 OpenAI 兼容接口，内置推荐配置。
+- **多种语音识别服务可选**：保留火山引擎实时识别，同时支持 DeepSeek、Groq、硅基流动、OpenAI 以及自定义 OpenAI 兼容云端接口，内置推荐配置。
 - **置顶悬浮条**：实时显示你刚说的话、AI 最近的文字回复和识别状态；处理中可点击圆环中心停止当前任务，也能在悬浮条里回答确认问题。
 - **隐私边界清晰**：只上传麦克风音频到你选择的服务，不上传屏幕、不监听键鼠；API Key 只存在 DSH 凭据服务中。
 
@@ -28,13 +28,13 @@
 | **Groq · Whisper** ⭐ | 整句识别 | `https://api.groq.com/openai/v1` · `whisper-large-v3-turbo` | 识别快，有免费额度 |
 | **硅基流动 · SenseVoice** ⭐ | 整句识别 | `https://api.siliconflow.cn/v1` · `FunAudioLLM/SenseVoiceSmall` | 中文、粤语等识别友好 |
 | **OpenAI 语音识别** | 整句识别 | `https://api.openai.com/v1` · `gpt-4o-mini-transcribe` | OpenAI 官方多语种识别 |
-| **自定义 OpenAI 兼容服务** | 整句识别 | `http://127.0.0.1:8000/v1` · `whisper-1`，Key 可留空 | whisper.cpp server、Speaches、faster-whisper-server 等自托管服务 |
+| **自定义 OpenAI 兼容服务** | 整句识别 | 接口地址和模型可自行填写，默认模型 `whisper-1` | 其他提供云端 OpenAI 兼容 `/audio/transcriptions` 接口的服务 |
 
 > ⭐ 为内置推荐配置。接口地址和模型名都可以在设置里修改。
 
 - **实时流式**（火山引擎）：边说边返回临时字幕，由服务端自动断句，延迟最低。
-- **整句识别**（其他预设）：插件在本地检测停顿；说完一句并静音约 **0.9 秒**后，将这一句编码为 16 kHz 单声道 WAV 上传，识别完成后发送到当前对话。没有临时字幕，每段最长约 56 秒，多句按顺序提交。
-- 每个服务使用独立凭据，互不覆盖；切换服务后需填写该服务自己的 Key。自定义本地服务可免 Key。
+- **整句识别**（其他预设）：插件自动检测停顿；说完一句并静音约 **0.9 秒**后，将这一句编码为 16 kHz 单声道 WAV 上传，识别完成后发送到当前对话。没有临时字幕，每段最长约 56 秒，多句按顺序提交。
+- 每个服务使用独立凭据，互不覆盖；切换服务后需填写该服务自己的 Key。
 
 接口资料：[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/) · [Groq Speech to Text](https://console.groq.com/docs/speech-to-text) · [硅基流动 Audio Transcriptions](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post) · [OpenAI Speech to Text](https://platform.openai.com/docs/guides/speech-to-text)
 
@@ -48,7 +48,7 @@
 
 ### 安装步骤
 
-1. 在 [Releases](https://github.com/liangmianya/dsh-whaley/releases) 下载 `dsh-whaley-0.5.0.zip` 并解压；或者克隆源码：
+1. 打开 [GitHub 仓库](https://github.com/liangmianya/dsh-whaley)，点 **Code → Download ZIP** 下载源码并解压；或者克隆源码：
 
    ```powershell
    git clone https://github.com/liangmianya/dsh-whaley.git
@@ -91,7 +91,7 @@
 ```
 
 - 只上传麦克风音频，不采集或上传屏幕画面；悬浮条只是读取 DSH 会话状态的置顶窗口。
-- 整句服务只会把音频、模型和对应 API Key 发往你选择的接口；使用自定义兼容服务时请自行确认该服务的可信度。
+- 整句服务只会把音频、模型和对应 API Key 发往你选择的云端服务接口。
 - API Key 通过 DSH 凭据服务保存，页面不回显；每个识别服务使用独立凭据键。
 - 悬浮条不会再把自己排除在录屏之外，正常桌面录制可以看到它。
 
@@ -162,6 +162,6 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ## 已知限制
 
 - 整句服务没有流式临时字幕；识别质量、语种、速率限制和计费由所选服务决定。
-- 本地静音检测是轻量的能量 VAD，默认约 0.9 秒断句，单段最长约 56 秒；嘈杂环境建议使用实时服务或自托管 Whisper。
+- 静音检测是轻量的能量 VAD，默认约 0.9 秒断句，单段最长约 56 秒；嘈杂环境建议使用实时服务。
 - 每个语音会话会新建一个 DSH 对话，均位于默认工作区的 `鲸灵` 文件夹。
 - 悬浮条状态通过本机 HTTP 轮询（约 140 ms）；DSH 退出时由子进程管理一并结束。
