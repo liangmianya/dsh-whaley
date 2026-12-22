@@ -736,7 +736,7 @@ window.__ModuleLoader__.load({
 .vp-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); border-color: var(--dsw-alias-border-l2); }
 .vp-btn:focus-visible, .vp-settings-btn:focus-visible, .vp-text-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 6px; }
 .vp-btn:disabled { opacity: .42; cursor: default; }
-.vp-btn-primary { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); color: #fff; font-weight: 600; }
+.vp-btn-primary { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-primary-foreground, #fff); font-weight: 600; }
 .vp-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); opacity: .9; }
 .vp-btn-quiet { border-color: transparent; background: transparent; color: var(--dsw-alias-label-secondary); }
 .vp-btn-quiet:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); border-color: transparent; }
