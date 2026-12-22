@@ -11,7 +11,7 @@ $folder = Join-Path $staging 'dsh-whaley'
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
 
 try {
-    foreach ($name in @('index.js', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'icon.svg', 'lib', 'companion', 'locale', 'docs')) {
+    foreach ($name in @('index.js', 'client.js', 'cordis.patch.yml', 'package.json', 'README.md', 'LICENSE', 'icon.svg', 'lib', 'companion', 'locale', 'docs')) {
         $source = Join-Path $root $name
         if (-not (Test-Path -LiteralPath $source)) { throw "Missing package entry: $name" }
         Copy-Item -LiteralPath $source -Destination (Join-Path $folder $name) -Recurse -Force
