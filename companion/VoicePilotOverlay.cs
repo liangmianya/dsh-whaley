@@ -1068,7 +1068,8 @@ namespace VoicePilotOverlay
                 Point now = Cursor.Position;
                 int dx = now.X - dragStartScreen.X;
                 int dy = now.Y - dragStartScreen.Y;
-                if (!dragging && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4)) dragging = true;
+                int threshold = Math.Max(4, ApprovalPixels(4));
+                if (!dragging && (Math.Abs(dx) > threshold || Math.Abs(dy) > threshold)) dragging = true;
                 if (dragging)
                 {
                     Location = new Point(dragStartLocation.X + dx, dragStartLocation.Y + dy);
@@ -1120,7 +1121,7 @@ namespace VoicePilotOverlay
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
-            if (suppressClick) { suppressClick = false; return; }
+            if (dragging || suppressClick) { suppressClick = false; return; }
             if (e.Button != MouseButtons.Left) return;
             if (uiIdlePill)
             {
