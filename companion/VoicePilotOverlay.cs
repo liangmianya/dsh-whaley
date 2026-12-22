@@ -96,6 +96,9 @@ namespace VoicePilotOverlay
         private const int QuestionWidth = 820;
         private const int ApprovalWidth = 540;
         private const int CardRadius = 27;
+        private const int PillWidthDip = 184;
+        private const int PillHeightDip = 48;
+        private const int PillErrorWidthDip = 460;
         private static readonly Color ApprovalSurface = Color.FromArgb(251, 253, 255);
         private static readonly Color ApprovalAccent = Color.FromArgb(47, 111, 237);
         private static readonly Color ApprovalBorder = Color.FromArgb(211, 225, 246);
@@ -122,6 +125,7 @@ namespace VoicePilotOverlay
         private string partialText = "";
         private string turnStatus = "";
         private string aiText = "";
+        private string stateError = "";
         private QuestionView question;
         private string configText = "";
 
@@ -142,6 +146,23 @@ namespace VoicePilotOverlay
         private DateTime lastInterruptAt = DateTime.MinValue;
         private int regionWidth = -1;
         private int regionHeight = -1;
+        private bool uiLive;
+        private bool uiIdlePill;
+        private bool dismissed;
+        private Point? savedPosition;
+        private bool dragCandidate;
+        private bool dragging;
+        private bool suppressClick;
+        private Point dragStartScreen;
+        private Point dragStartLocation;
+        private bool hoverStop;
+        private bool hoverClose;
+        private bool hoverPill;
+        private DateTime lastStopAt = DateTime.MinValue;
+        private DateTime lastStartAt = DateTime.MinValue;
+        private string uiErrorText = "";
+        private DateTime uiErrorUntil = DateTime.MinValue;
+        private string lastSeenError = "";
 
         private readonly Font textFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly Font statusFont = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular, GraphicsUnit.Point);
@@ -215,6 +236,7 @@ namespace VoicePilotOverlay
             pollThread.IsBackground = true;
             pollThread.Name = "VoicePilotOverlayPoll";
             pollThread.Start();
+            LoadPosition();
             UpdateWindowRegion(true);
         }
 
@@ -395,6 +417,7 @@ namespace VoicePilotOverlay
             string nextPartial = state.ContainsKey("partialText") ? Convert.ToString(state["partialText"]) : "";
             string nextTurnStatus = state.ContainsKey("turnStatus") ? Convert.ToString(state["turnStatus"]) : "";
             string nextAiText = state.ContainsKey("aiText") ? Convert.ToString(state["aiText"]) : "";
+            string nextError = state.ContainsKey("lastError") ? Convert.ToString(state["lastError"]) : "";
             QuestionView nextQuestion = ParseQuestion(state);
             lock (gate)
             {
@@ -406,6 +429,7 @@ namespace VoicePilotOverlay
                 partialText = nextPartial ?? "";
                 turnStatus = nextTurnStatus ?? "";
                 aiText = nextAiText ?? "";
+                stateError = nextError ?? "";
                 question = nextQuestion;
             }
             try
@@ -420,7 +444,7 @@ namespace VoicePilotOverlay
             if (stopping || IsDisposed) return;
             bool live, nextInterrupt;
             QuestionView nextQuestion;
-            string nextTurnStatus, nextAiText, nextPartialText;
+            string nextTurnStatus, nextAiText, nextPartialText, nextError;
             lock (gate)
             {
                 live = active || connecting;
@@ -429,12 +453,23 @@ namespace VoicePilotOverlay
                 nextTurnStatus = turnStatus;
                 nextAiText = aiText;
                 nextPartialText = partialText;
+                nextError = stateError;
             }
             uiCanInterrupt = nextInterrupt;
             uiTurnStatus = nextTurnStatus ?? "";
             uiPartialActive = !string.IsNullOrEmpty(nextPartialText);
             uiAiText = CleanBubbleText(nextAiText);
-            bool show = live || nextQuestion != null;
+            uiLive = live;
+            if ((nextError ?? "") != lastSeenError)
+            {
+                lastSeenError = nextError ?? "";
+                if (lastSeenError.Length > 0) ShowError(lastSeenError);
+            }
+            if (uiErrorText.Length > 0 && DateTime.UtcNow >= uiErrorUntil) uiErrorText = "";
+            bool idlePill = !live && nextQuestion == null;
+            uiIdlePill = idlePill;
+            if (!idlePill) dismissed = false;
+            bool show = live || nextQuestion != null || !dismissed;
             string nextKey = nextQuestion == null ? "" : nextQuestion.InteractionId + "|" + nextQuestion.QuestionId;
             if (nextKey != uiQuestionKey)
             {
@@ -454,22 +489,36 @@ namespace VoicePilotOverlay
             }
 
             Rectangle area = Screen.PrimaryScreen.WorkingArea;
-            bool hasApproval = uiQuestion != null && uiQuestion.Approval != null;
-            int targetWidth = hasApproval ? Math.Min(ApprovalPixels(ApprovalWidth), area.Width - 16)
-                : (uiQuestion == null ? NormalWidth : QuestionWidth);
-            approvalLayout = hasApproval ? ComputeApprovalLayout(targetWidth, uiQuestion) : null;
-            if (uiQuestion != null && !hasApproval)
+            int targetWidth, targetHeight;
+            if (idlePill)
             {
-                layout = ComputeQuestionLayout(targetWidth, uiQuestion);
+                targetWidth = ComputePillWidth();
+                targetHeight = ApprovalPixels(PillHeightDip);
+                approvalLayout = null;
+                layout = null;
                 aiLayout = null;
             }
             else
             {
-                layout = null;
-                aiLayout = !hasApproval && uiAiText.Length > 0 ? ComputeAiLayout(targetWidth, uiAiText) : null;
+                bool hasApproval = uiQuestion != null && uiQuestion.Approval != null;
+                targetWidth = hasApproval ? Math.Min(ApprovalPixels(ApprovalWidth), area.Width - 16)
+                    : (uiQuestion == null ? NormalWidth : QuestionWidth);
+                approvalLayout = hasApproval ? ComputeApprovalLayout(targetWidth, uiQuestion) : null;
+                if (uiQuestion != null && !hasApproval)
+                {
+                    layout = ComputeQuestionLayout(targetWidth, uiQuestion);
+                    aiLayout = null;
+                }
+                else
+                {
+                    layout = null;
+                    aiLayout = !hasApproval && uiAiText.Length > 0 ? ComputeAiLayout(targetWidth, uiAiText) : null;
+                }
+                targetHeight = TopGap + BarHeight + (layout == null ? 0 : layout.PanelHeight) + (aiLayout == null ? 0 : aiLayout.ExtraHeight);
+                if (hasApproval) targetHeight = approvalLayout.Card.Bottom + ApprovalPixels(12);
             }
-            int targetHeight = TopGap + BarHeight + (layout == null ? 0 : layout.PanelHeight) + (aiLayout == null ? 0 : aiLayout.ExtraHeight);
-            if (hasApproval) targetHeight = approvalLayout.Card.Bottom + ApprovalPixels(12);
+            bool wasVisible = Visible;
+            int oldWidth = Width;
             bool sizeChanged = Width != targetWidth || Height != targetHeight;
             if (sizeChanged)
             {
@@ -483,9 +532,16 @@ namespace VoicePilotOverlay
 
             if (show)
             {
-                int y = area.Top + (uiQuestion != null ? 8 : 14);
-                int x = area.Left + (area.Width - Width) / 2;
-                if (Location.X != x || Location.Y != y) Location = new Point(x, y);
+                if (!wasVisible)
+                {
+                    Point start = savedPosition ?? DefaultPosition(area, targetWidth, targetHeight, nextQuestion != null);
+                    Location = ClampPosition(start, targetWidth, targetHeight);
+                }
+                else if (sizeChanged)
+                {
+                    int centeredX = Location.X + (oldWidth - targetWidth) / 2;
+                    Location = ClampPosition(new Point(centeredX, Location.Y), targetWidth, targetHeight);
+                }
                 if (!Visible) Show();
                 TopMost = true;
             }
@@ -702,6 +758,58 @@ namespace VoicePilotOverlay
             catch { }
         }
 
+        private string PositionPath
+        {
+            get
+            {
+                string dir = Path.GetDirectoryName(configPath);
+                return Path.Combine(string.IsNullOrEmpty(dir) ? "." : dir, "overlay-position.json");
+            }
+        }
+
+        private void LoadPosition()
+        {
+            try
+            {
+                if (!File.Exists(PositionPath)) return;
+                Dictionary<string, object> data = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(PositionPath, Encoding.UTF8));
+                if (data == null || !data.ContainsKey("x") || !data.ContainsKey("y")) return;
+                savedPosition = new Point(Convert.ToInt32(data["x"]), Convert.ToInt32(data["y"]));
+            }
+            catch { }
+        }
+
+        private void SavePosition()
+        {
+            try
+            {
+                savedPosition = Location;
+                File.WriteAllText(PositionPath, serializer.Serialize(new Dictionary<string, object> { { "x", Location.X }, { "y", Location.Y } }), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private static Point DefaultPosition(Rectangle area, int width, int height, bool hasQuestion)
+        {
+            int y = area.Top + (hasQuestion ? 8 : 14);
+            int x = area.Left + (area.Width - width) / 2;
+            return new Point(x, y);
+        }
+
+        private static Point ClampPosition(Point pos, int width, int height)
+        {
+            Rectangle probe = new Rectangle(pos.X, pos.Y, Math.Max(1, width), Math.Max(1, height));
+            Screen target = Screen.PrimaryScreen;
+            foreach (Screen screen in Screen.AllScreens)
+            {
+                if (screen.WorkingArea.IntersectsWith(probe)) { target = screen; break; }
+            }
+            Rectangle area = target.WorkingArea;
+            int maxX = Math.Max(area.Left, area.Right - width);
+            int maxY = Math.Max(area.Top, area.Bottom - height);
+            return new Point(Math.Max(area.Left, Math.Min(pos.X, maxX)), Math.Max(area.Top, Math.Min(pos.Y, maxY)));
+        }
+
         private bool CanSubmit()
         {
             if (uiQuestion == null || uiQuestion.Approval != null || submitting) return false;
@@ -766,6 +874,70 @@ namespace VoicePilotOverlay
             PostAction(payload);
         }
 
+        private void TryStart()
+        {
+            if ((DateTime.UtcNow - lastStartAt).TotalMilliseconds < 900) return;
+            lastStartAt = DateTime.UtcNow;
+            PostAction(new Dictionary<string, object> { { "action", "start" } });
+        }
+
+        private void TryStop()
+        {
+            if ((DateTime.UtcNow - lastStopAt).TotalMilliseconds < 700) return;
+            lastStopAt = DateTime.UtcNow;
+            PostAction(new Dictionary<string, object> { { "action", "stop" } });
+        }
+
+        private void DismissOverlay()
+        {
+            dismissed = true;
+            if (Visible) Hide();
+            answerBox.Visible = false;
+        }
+
+        private void ShowError(string message)
+        {
+            string text = (message ?? "").Trim();
+            if (text.Length == 0) return;
+            uiErrorText = text.Length > 120 ? text.Substring(0, 120) + "…" : text;
+            uiErrorUntil = DateTime.UtcNow.AddSeconds(6);
+        }
+
+        private int ComputePillWidth()
+        {
+            int baseWidth = ApprovalPixels(PillWidthDip);
+            if (uiErrorText.Length == 0) return baseWidth;
+            int textWidth = TextRenderer.MeasureText(uiErrorText, statusFont).Width;
+            int chrome = ApprovalPixels(12 + 26 + 8 + 6 + 22 + 12);
+            return Math.Min(ApprovalPixels(PillErrorWidthDip), Math.Max(baseWidth, chrome + textWidth));
+        }
+
+        private Rectangle PillCloseRect()
+        {
+            int size = ApprovalPixels(22);
+            return new Rectangle(Width - ApprovalPixels(12) - size, (Height - size) / 2, size, size);
+        }
+
+        private Rectangle StopButtonRect()
+        {
+            int width = ApprovalPixels(92);
+            int height = ApprovalPixels(34);
+            int right = Width - 46 - 15 - 8;
+            return new Rectangle(right - width, TopGap + 45 - height / 2, width, height);
+        }
+
+        private bool HitStop(Point point)
+        {
+            return uiLive && StopButtonRect().Contains(point);
+        }
+
+        private bool CanDragAt(Point point)
+        {
+            if (uiIdlePill) return !PillCloseRect().Contains(point);
+            if (HitStop(point) || HitStatus(point)) return false;
+            return point.Y < TopGap + BarHeight;
+        }
+
         private Rectangle StatusHitRect()
         {
             const int size = 38;
@@ -787,7 +959,9 @@ namespace VoicePilotOverlay
             string url, tok;
             lock (gate) { url = baseUrl; tok = token; }
             string body = serializer.Serialize(payload);
+            string action = Convert.ToString(payload["action"]);
             string submittedQuestionKey = uiQuestionKey;
+            string failure = "";
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 bool succeeded = false;
@@ -803,11 +977,22 @@ namespace VoicePilotOverlay
                     byte[] bytes = Encoding.UTF8.GetBytes(body);
                     request.ContentLength = bytes.Length;
                     using (Stream stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
-                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                    WebResponse rawResponse = null;
+                    try { rawResponse = request.GetResponse(); }
+                    catch (WebException webError)
+                    {
+                        rawResponse = webError.Response;
+                        if (rawResponse == null) throw;
+                    }
+                    using (WebResponse response = rawResponse)
                     using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
                     {
                         Dictionary<string, object> result = serializer.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                        succeeded = result != null && result.ContainsKey("ok") && Convert.ToBoolean(result["ok"]);
+                        if (result != null)
+                        {
+                            succeeded = result.ContainsKey("ok") && Convert.ToBoolean(result["ok"]);
+                            if (!succeeded && result.ContainsKey("error")) failure = Convert.ToString(result["error"]);
+                        }
                     }
                 }
                 catch { }
@@ -815,12 +1000,22 @@ namespace VoicePilotOverlay
                 {
                     if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(delegate
                     {
-                        if (string.Equals(Convert.ToString(payload["action"]), "answer"))
+                        if (action == "answer")
                         {
                             if (!succeeded && uiQuestionKey == submittedQuestionKey)
                             {
                                 submitting = false;
                                 UpdateApprovalControls();
+                                Invalidate();
+                            }
+                        }
+                        else if (action == "start" || action == "stop")
+                        {
+                            if (!succeeded)
+                            {
+                                if (!string.IsNullOrEmpty(failure)) ShowError(failure);
+                                lastStartAt = DateTime.MinValue;
+                                lastStopAt = DateTime.MinValue;
                                 Invalidate();
                             }
                         }
@@ -835,24 +1030,85 @@ namespace VoicePilotOverlay
             });
         }
 
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            suppressClick = false;
+            if (e.Button != MouseButtons.Left) return;
+            if (!CanDragAt(e.Location)) return;
+            dragCandidate = true;
+            dragging = false;
+            dragStartScreen = Cursor.Position;
+            dragStartLocation = Location;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (dragging)
+            {
+                dragging = false;
+                dragCandidate = false;
+                suppressClick = true;
+                Point clamped = ClampPosition(Location, Width, Height);
+                if (clamped != Location) Location = clamped;
+                SavePosition();
+                Invalidate();
+                return;
+            }
+            dragCandidate = false;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (dragCandidate && e.Button == MouseButtons.Left)
+            {
+                Point now = Cursor.Position;
+                int dx = now.X - dragStartScreen.X;
+                int dy = now.Y - dragStartScreen.Y;
+                if (!dragging && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4)) dragging = true;
+                if (dragging)
+                {
+                    Location = new Point(dragStartLocation.X + dx, dragStartLocation.Y + dy);
+                    return;
+                }
+            }
             bool hot = HitInteractive(e.Location);
-            if (Cursor != (hot ? Cursors.Hand : Cursors.Default)) Cursor = hot ? Cursors.Hand : Cursors.Default;
-            bool overInterrupt = HitStatus(e.Location);
-            if (overInterrupt != hoverInterrupt) { hoverInterrupt = overInterrupt; Invalidate(); }
+            Cursor = hot ? Cursors.Hand : (CanDragAt(e.Location) ? Cursors.SizeAll : Cursors.Default);
+            bool overInterrupt = !uiIdlePill && HitStatus(e.Location);
+            bool overStop = HitStop(e.Location);
+            bool overClose = uiIdlePill && PillCloseRect().Contains(e.Location);
+            bool overPill = uiIdlePill && !overClose;
+            if (overInterrupt != hoverInterrupt || overStop != hoverStop || overClose != hoverClose || overPill != hoverPill)
+            {
+                hoverInterrupt = overInterrupt;
+                hoverStop = overStop;
+                hoverClose = overClose;
+                hoverPill = overPill;
+                Invalidate();
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            Cursor = Cursors.Default;
-            if (hoverInterrupt) { hoverInterrupt = false; Invalidate(); }
+            if (!dragging) Cursor = Cursors.Default;
+            if (hoverInterrupt || hoverStop || hoverClose || hoverPill)
+            {
+                hoverInterrupt = false;
+                hoverStop = false;
+                hoverClose = false;
+                hoverPill = false;
+                Invalidate();
+            }
         }
 
         private bool HitInteractive(Point point)
         {
+            if (uiIdlePill) return true;
+            if (HitStop(point)) return true;
             if (HitStatus(point)) return true;
             if (uiQuestion == null || layout == null) return false;
             if (layout.SubmitRect.Contains(point) && CanSubmit()) return true;
@@ -864,7 +1120,15 @@ namespace VoicePilotOverlay
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
+            if (suppressClick) { suppressClick = false; return; }
             if (e.Button != MouseButtons.Left) return;
+            if (uiIdlePill)
+            {
+                if (PillCloseRect().Contains(e.Location)) { DismissOverlay(); return; }
+                TryStart();
+                return;
+            }
+            if (HitStop(e.Location)) { TryStop(); return; }
             if (HitStatus(e.Location)) { TryInterrupt(); return; }
             if (uiQuestion == null || layout == null) return;
             if (layout.SubmitRect.Contains(e.Location)) { TrySubmit(); return; }
@@ -907,6 +1171,12 @@ namespace VoicePilotOverlay
                 status = turnStatus;
             }
 
+            if (uiIdlePill)
+            {
+                DrawIdlePill(g);
+                return;
+            }
+
             using (GraphicsPath path = RoundedRect(new Rectangle(0, TopGap, Width - 1, Height - TopGap - 1), CardRadius))
             using (LinearGradientBrush fill = new LinearGradientBrush(new Rectangle(0, TopGap, Width, Height), Color.FromArgb(255, 255, 255), Color.FromArgb(242, 248, 255), 4f))
             using (Pen border = new Pen(Color.FromArgb(207, 223, 244), 1f))
@@ -934,9 +1204,10 @@ namespace VoicePilotOverlay
                 {
                     sf.Trimming = StringTrimming.EllipsisWord;
                     sf.FormatFlags = StringFormatFlags.LineLimit;
-                    g.DrawString(body, textFont, bodyBrush, new RectangleF(94, y0 + 38, Width - 200, 46), sf);
+                    g.DrawString(body, textFont, bodyBrush, new RectangleF(94, y0 + 38, uiLive ? Math.Max(120, Width - 262) : Width - 200, 46), sf);
                 }
             }
+            if (uiLive) DrawStopButton(g);
             if (!partialActive) DrawTurnStatus(g, status, Width - 46, y0 + 47, uiCanInterrupt, hoverInterrupt);
             if (approvalLayout != null) DrawApproval(g, uiQuestion, approvalLayout);
             else if (uiQuestion != null && layout != null) DrawQuestion(g, uiQuestion, layout);
@@ -1193,7 +1464,66 @@ namespace VoicePilotOverlay
             return path;
         }
 
+        private void DrawStopButton(Graphics g)
+        {
+            Rectangle rect = StopButtonRect();
+            using (GraphicsPath path = RoundedRect(rect, rect.Height / 2))
+            using (SolidBrush fill = new SolidBrush(hoverStop ? Color.FromArgb(38, 98, 221) : ApprovalAccent))
+                g.FillPath(fill, path);
+            TextRenderer.DrawText(g, "停止聆听", buttonFont, rect, Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+
+        private void DrawIdlePill(Graphics g)
+        {
+            Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = RoundedRect(bounds, Height / 2))
+            using (LinearGradientBrush fill = new LinearGradientBrush(new Rectangle(0, 0, Width, Height), Color.FromArgb(255, 255, 255), Color.FromArgb(242, 248, 255), 4f))
+            using (Pen border = new Pen(hoverPill ? Color.FromArgb(170, 198, 240) : Color.FromArgb(207, 223, 244), 1f))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+            int pad = ApprovalPixels(12);
+            int iconSize = ApprovalPixels(26);
+            DrawWhale(g, pad, (Height - iconSize) / 2f, iconSize);
+            int textX = pad + iconSize + ApprovalPixels(8);
+            int closeSize = ApprovalPixels(22);
+            Rectangle textRect = new Rectangle(textX, 0, Math.Max(10, Width - textX - pad - closeSize - ApprovalPixels(6)), Height);
+            if (uiErrorText.Length > 0)
+            {
+                TextRenderer.DrawText(g, uiErrorText, statusFont, textRect, Color.FromArgb(192, 57, 43),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+            else
+            {
+                TextRenderer.DrawText(g, "点击说话", textFont, textRect, Color.FromArgb(25, 37, 57),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+            Rectangle close = PillCloseRect();
+            if (hoverClose)
+            {
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(229, 239, 253)))
+                    g.FillEllipse(bg, close);
+            }
+            using (Pen pen = new Pen(hoverClose ? Color.FromArgb(54, 124, 237) : Color.FromArgb(130, 145, 168), Math.Max(1.5f, 1.7f * approvalScale)))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                int cx = close.X + close.Width / 2;
+                int cy = close.Y + close.Height / 2;
+                int d = Math.Max(3, ApprovalPixels(4));
+                g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
+                g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
+            }
+        }
+
         private void DrawWhale(Graphics g, float x, float y)
+        {
+            DrawWhale(g, x, y, 50f);
+        }
+
+        private void DrawWhale(Graphics g, float x, float y, float size)
         {
             if (WhaleLogo == null) return;
             InterpolationMode previousMode = g.InterpolationMode;
@@ -1202,7 +1532,7 @@ namespace VoicePilotOverlay
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.DrawImage(WhaleLogo, new RectangleF(x, y, 50f, 50f));
+                g.DrawImage(WhaleLogo, new RectangleF(x, y, size, size));
             }
             finally { g.InterpolationMode = previousMode; g.PixelOffsetMode = previousOffset; }
         }
