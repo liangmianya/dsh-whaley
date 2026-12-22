@@ -167,6 +167,12 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 修改插件后可在 DSH 插件管理中关闭再启用「鲸灵」触发热重载。JS 文件可用 `node --check` 做语法检查；`lib/batch-asr.js` 中的 `BatchUtteranceDetector` 和 `recognizeBatch` 可独立用本地 HTTP 测试替身验证，无需真实 API Key。
 
+运行仓库自带的回归测试（授权卡片、提问选项、工作区回退，无需真实 API Key）：
+
+```powershell
+npm test
+```
+
 ## 已知限制
 
 - 整句服务没有流式临时字幕；识别质量、语种、速率限制和计费由所选服务决定。

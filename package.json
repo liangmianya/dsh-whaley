@@ -13,6 +13,9 @@
     "url": "https://github.com/liangmianya/dsh-whaley/issues"
   },
   "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
   "engines": {
     "dsh": "^0.3.0-rc.1"
   },
